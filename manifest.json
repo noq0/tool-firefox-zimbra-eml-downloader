@@ -1,21 +1,22 @@
 {
   "manifest_version": 3,
   "name": "Zimbra EML Downloader",
-  "version": "4.1.0",
-  "description": "Télécharge automatiquement un email en .eml via 'Montrer l'original' sur Zimbra Classic Web Client. Vous autorisez vous-même votre domaine Zimbra au premier usage.",
+  "version": "5.1.0",
+  "description": "Ajoute « Télécharger » aux menus de Zimbra Classic Web Client : mails en .eml (y compris un .eml joint ouvert), contacts en .vcf, rendez-vous en .ics. Vous autorisez vous-même votre domaine Zimbra au premier usage.",
   "browser_specific_settings": {
     "gecko": {
       "id": "{f8d7fa8b-665e-470d-b448-4f9ea0e85bdf}",
       "strict_min_version": "128.0",
       "data_collection_permissions": {
-        "required": ["none"]
+        "required": [
+          "none"
+        ]
       }
     }
   },
   "permissions": [
     "downloads",
     "notifications",
-    "menus",
     "scripting"
   ],
   "optional_host_permissions": [

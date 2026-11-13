@@ -1,26 +1,26 @@
-// Zimbra EML Downloader — v4.1 (Manifest V3, modèle opt-in)
+// Zimbra EML Downloader — v5 (Manifest V3, modèle opt-in)
 //
-// Deux mécanismes de téléchargement :
+// Une entrée "Télécharger en .eml" est ajoutée aux menus de Zimbra (menu
+// Actions de la barre d'outils, menu clic droit de la liste) par
+// page_hook.js, qui tourne dans le contexte JS de Zimbra. Au clic, il
+// transmet le compte et les ids des messages au content script, qui
+// relaie ici.
 //
-//   1) AUTO-DOWNLOAD (le mécanisme principal) : quand un onglet navigue
-//      vers l'URL de "Montrer l'original"
-//      (.../service/home/~/?...&id=<id>...) sur une origine que
-//      l'utilisateur a explicitement autorisée, on déclenche le
-//      téléchargement automatiquement. Aucun clic requis après avoir
-//      cliqué sur "Montrer l'original" dans Zimbra.
+// Ce background fait le téléchargement par l'API REST de Zimbra, la même
+// que le zimlet Downloader (/home/<compte>/?fmt=zip&list=…), mais sans
+// demander d'archive : le serveur renvoie alors le message brut.
 //
-//   2) Menu clic droit — utile UNIQUEMENT sur la page "Montrer
-//      l'original" elle-même (le mécanisme 1 la rend redondante, gardé
-//      en secours). NE FONCTIONNE PAS sur la liste des mails : Zimbra
-//      intercepte l'événement contextmenu natif et affiche son propre
-//      menu (preventDefault), ce qui empêche l'API browser.menus de
-//      s'afficher à cet endroit. C'est structurel, pas un bug de
-//      sélecteur — voir README.
+//   /home/<compte>/?id=<id>             → le mail complet
+//   /home/<compte>/?id=<id>&part=<n>    → un .eml joint (partie message/rfc822)
+//   /home/<compte>/?fmt=vcf&list=<id>   → un contact (.vcf), comme le zimlet
+//   /home/<compte>/?fmt=ics&list=<id>   → un rendez-vous (.ics), comme le zimlet
+//
+// Vérifié sur le serveur : ?id=… renvoie un fichier identique, octet pour
+// octet, au .eml contenu dans le zip du Downloader.
 //
 // L'icône de la barre d'outils ouvre la popup de CONFIGURATION
-// (popup.html + popup.js) : c'est là que l'utilisateur autorise et
-// révoque ses domaines Zimbra (permissions optionnelles). Elle ne
-// déclenche aucun téléchargement.
+// (popup.html + popup.js), où l'utilisateur autorise et révoque ses
+// domaines Zimbra (permissions optionnelles).
 
 function notify(title, message) {
   browser.notifications.create({ type: "basic", title, message });
@@ -28,56 +28,59 @@ function notify(title, message) {
 
 // --- Permissions optionnelles : synchronisation des content scripts -------
 //
-// Avec optional_host_permissions, le bloc content_scripts déclaratif du
-// manifeste ne fonctionne plus : l'injection doit être enregistrée
-// dynamiquement, et resynchronisée à chaque octroi/révocation par
-// l'utilisateur (via la popup) ainsi qu'au démarrage.
+// Avec optional_host_permissions, l'injection doit être enregistrée
+// dynamiquement, et resynchronisée à chaque octroi/révocation ainsi qu'au
+// démarrage. Deux scripts :
+//   - content_script.js : monde isolé, relais vers le background ;
+//   - page_hook.js      : monde MAIN, accès aux objets de Zimbra pour
+//                         ajouter l'entrée de menu et lire la sélection.
 
-const CS_ID = "zimbra-eml-cs";
+const SCRIPTS = [
+  { id: "zeml-bridge", js: ["content_script.js"], world: "ISOLATED" },
+  { id: "zeml-page-hook", js: ["page_hook.js"], world: "MAIN" }
+];
 
 async function grantedOrigins() {
   const perms = await browser.permissions.getAll();
   return (perms.origins || []).filter((o) => o.startsWith("https://"));
 }
 
-async function syncContentScripts() {
+async function doSyncContentScripts() {
+  // On repart de zéro : désenregistre tous les scripts de l'extension, y
+  // compris ceux d'une version précédente (v4 : "zimbra-eml-cs").
+  await browser.scripting.unregisterContentScripts();
+
   const origins = await grantedOrigins();
-  const existing = await browser.scripting.getRegisteredContentScripts({ ids: [CS_ID] });
+  if (origins.length === 0) return;
 
-  if (origins.length === 0) {
-    if (existing.length > 0) {
-      await browser.scripting.unregisterContentScripts({ ids: [CS_ID] });
-    }
-    return;
-  }
+  await browser.scripting.registerContentScripts(
+    SCRIPTS.map((s) => ({
+      ...s,
+      matches: origins,
+      runAt: "document_idle",
+      // allFrames: false (défaut) — le client Zimbra vit dans le document
+      // principal ; les iframes de corps de message n'ont rien à faire de
+      // ces scripts.
+      persistAcrossSessions: true
+    }))
+  );
+}
 
-  const script = {
-    id: CS_ID,
-    matches: origins,
-    js: ["content_script.js"],
-    runAt: "document_idle",
-    // allFrames: false (défaut) — les deux points d'usage du content
-    // script (résolution d'ID au clic droit) sont dans le document
-    // principal : la liste des mails et la page "Montrer l'original".
-    // Les iframes de corps de message n'en ont pas besoin ; ne pas s'y
-    // injecter réduit la surface. [A5]
-    persistAcrossSessions: true
-  };
-
-  if (existing.length > 0) {
-    await browser.scripting.updateContentScripts([script]);
-  } else {
-    await browser.scripting.registerContentScripts([script]);
-  }
+// Sérialise les synchronisations : démarrage et octroi peuvent arriver en
+// même temps, et deux enregistrements concurrents du même id échouent.
+let syncChain = Promise.resolve();
+function syncContentScripts() {
+  syncChain = syncChain
+    .then(doSyncContentScripts)
+    .catch((err) => console.error("[Zimbra EML Downloader] sync content scripts:", err));
+  return syncChain;
 }
 
 browser.permissions.onAdded.addListener(syncContentScripts);
 browser.permissions.onRemoved.addListener(syncContentScripts);
-syncContentScripts().catch(() => {});
+syncContentScripts();
 
-// Vérifie que l'utilisateur a explicitement autorisé cette origine —
-// verrou complémentaire au pré-filtre d'URL : même une URL parfaitement
-// imitée sur un domaine non autorisé ne déclenche plus rien.
+// Vérifie que l'utilisateur a explicitement autorisé cette origine.
 async function isGrantedOrigin(origin) {
   try {
     return await browser.permissions.contains({ origins: [`${origin}/*`] });
@@ -86,90 +89,57 @@ async function isGrantedOrigin(origin) {
   }
 }
 
-// [SEC V2] L'id vient d'une URL — donnée non fiable. On n'accepte que des
-// chiffres (format des IDs locaux Zimbra Classic) : ferme à la fois
-// l'injection de paramètres (id=1&fmt=zip) et la traversée de chemin
-// dans le nom de fichier (id=../..).
+// --- Validation des données venues de la page -----------------------------
+//
+// [SEC] Tout ce qui arrive du content script a transité par le contexte de
+// la page : donnée non fiable, revalidée ici champ par champ.
+
+// Id local Zimbra Classic : chiffres uniquement. Ferme l'injection de
+// paramètres (id=1&fmt=zip) et la traversée de chemin dans le nom de
+// fichier (id=../..).
 function isValidZimbraId(id) {
   return typeof id === "string" && /^\d{1,12}$/.test(id);
 }
 
-function buildDownloadUrl(origin, id) {
-  return `${origin}/service/home/~/?auth=co&id=${encodeURIComponent(id)}&fmt=eml&disp=a`;
+// Numéro de partie MIME ("2", "2.1", "1.2.3").
+function isValidPartNumber(part) {
+  return typeof part === "string" && /^\d{1,3}(\.\d{1,3}){0,5}$/.test(part);
 }
 
-// [SEC V1] Cette fonction n'est qu'un PRÉ-FILTRE de déclenchement :
-// n'importe quel site peut imiter la forme de cette URL. Les vraies
-// défenses sont (a) isGrantedOrigin — l'origine doit avoir été
-// autorisée par l'utilisateur — et (b) downloadEml() qui vérifie le
-// contenu réel de la réponse avant d'écrire quoi que ce soit sur disque.
-function isShowOriginalUrl(urlString) {
-  try {
-    const url = new URL(urlString);
-    if (url.protocol !== "https:") return false;
-    if (!url.pathname.includes("/service/home/~/")) return false;
-    return isValidZimbraId(url.searchParams.get("id"));
-  } catch (err) {
-    return false;
-  }
+// Compte Zimbra (adresse) : pas d'espace, de "/", "?", "#" ni "\" — il est
+// inséré dans le chemin de l'URL REST (encodé en plus).
+function isValidAccount(account) {
+  return typeof account === "string" && account.length <= 254 &&
+    /^[^\s/\\?#@]+@[^\s/\\?#@]+$/.test(account);
 }
 
-// Cherche récursivement une clé "su" (convention Zimbra pour "subject")
-// n'importe où dans la réponse JSON, peu importe l'enveloppe exacte
-// (item direct, wrappé dans "m":[...], etc.) — évite de parier sur un
-// chemin précis qu'on n'a pas pu vérifier à l'avance.
-function findSubjectField(node, depth = 0) {
-  if (depth > 6 || node == null) return null;
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      const found = findSubjectField(item, depth + 1);
-      if (found) return found;
-    }
-    return null;
-  }
-  if (typeof node !== "object") return null;
-  if (typeof node.su === "string" && node.su.trim().length > 0) return node.su;
-  for (const key of Object.keys(node)) {
-    const found = findSubjectField(node[key], depth + 1);
-    if (found) return found;
-  }
-  return null;
+// Mail : message brut (?id=…). Contact et rendez-vous : exactement les
+// formats du zimlet Downloader (?fmt=vcf|ics&list=…), un élément par
+// requête.
+function buildDownloadUrl(origin, account, kind, id, part) {
+  const base = `${origin}/home/${encodeURIComponent(account)}/`;
+  const eid = encodeURIComponent(id);
+  if (kind === "contact") return `${base}?fmt=vcf&list=${eid}`;
+  if (kind === "appt") return `${base}?fmt=ics&list=${eid}`;
+  let url = `${base}?id=${eid}`;
+  if (part) url += `&part=${encodeURIComponent(part)}`;
+  return url;
 }
 
-async function fetchSubject(origin, id) {
-  try {
-    const res = await fetch(
-      `${origin}/service/home/~/?auth=co&id=${encodeURIComponent(id)}&fmt=json`,
-      { credentials: "include" }
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    return findSubjectField(data);
-  } catch (err) {
-    return null;
-  }
-}
-
+// --- Nom de fichier ------------------------------------------------------
+//
 // Nettoie le sujet pour en faire un nom de fichier valide sur
-// Windows/macOS/Linux. Windows est le système le plus restrictif des
-// trois (Linux/macOS n'interdisent en pratique que "/" et l'octet nul) ;
-// le couvrir couvre donc les autres. Quatre pièges au-delà des
-// caractères interdits évidents :
+// Windows/macOS/Linux. Windows est le plus restrictif ; le couvrir couvre
+// les autres. Pièges au-delà des caractères interdits évidents :
 //   - Windows refuse un nom se terminant par un point ou un espace.
 //   - Windows réserve des noms de périphériques (CON, NUL, COM1...) —
-//     "Nul" étant un mot français courant, un sujet de mail pourrait
-//     matcher accidentellement.
-//   - Tronquer une chaîne UTF-16 à la longueur peut couper une paire de
-//     substitution (emoji, certains caractères CJK) en deux.
+//     "Nul" est un mot français courant.
+//   - Tronquer une chaîne UTF-16 peut couper une paire de substitution.
 //   - Caractères de contrôle Unicode invisibles : marqueurs
-//     bidirectionnels (RLO/LRO et consorts — la technique classique pour
-//     faire passer "facture.exe" pour autre chose en inversant l'ordre
-//     d'affichage) et caractères largeur zéro (espaces invisibles, BOM).
-//     Un sujet de mail est une donnée externe non fiable : on les retire
-//     par précaution, même si le risque reste théorique pour un usage
-//     strictement personnel.
-const BIDI_CONTROL_CHARS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
-const ZERO_WIDTH_CHARS = /[\u200B-\u200D\uFEFF]/g;
+//     bidirectionnels (RLO/LRO — camouflage classique "facture.exe") et
+//     caractères largeur zéro. Le sujet est une donnée externe non fiable.
+const BIDI_CONTROL_CHARS = /[؜‎‏‪-‮⁦-⁩]/g;
+const ZERO_WIDTH_CHARS = /[​-‍﻿]/g;
 
 function sanitizeForFilename(text) {
   let clean = text
@@ -192,216 +162,213 @@ function sanitizeForFilename(text) {
   return clean;
 }
 
-async function buildFilename(origin, id) {
-  const subject = await fetchSubject(origin, id);
-  if (!subject) return `zimbra-mail-${id}.eml`;
-  const clean = sanitizeForFilename(subject);
-  return clean ? `zimbra-mail-${id}-${clean}.eml` : `zimbra-mail-${id}.eml`;
+function filenameFromSubject(prefix, subject, ext = "eml") {
+  const clean = subject ? sanitizeForFilename(subject) : "";
+  return clean ? `${prefix}-${clean}.${ext}` : `${prefix}.${ext}`;
 }
 
-// Détecte une redirection silencieuse vers la page de connexion : si la
-// session a expiré, l'URL fmt=eml renvoie du HTML avec un statut 200 —
-// aucune erreur ne se déclenche, on obtiendrait un ".eml" contenant en
-// réalité la page de login. Deux signaux, combinés pour ne dépendre
-// d'aucun comportement serveur précis non vérifié :
-//   - Content-Type text/html (un vrai .eml est message/rfc822 ou
-//     application/octet-stream, jamais du HTML).
-//   - L'URL finale (après redirections) qui a dérivé hors du chemin
-//     REST attendu.
-// [SEC V1/V3] Vérification du CONTENU, pas seulement des en-têtes HTTP :
-// un site malveillant qui a déclenché le pré-filtre d'URL contrôle
-// entièrement son Content-Type — seuls les octets réels font foi. Un
-// message RFC 822 commence obligatoirement par des lignes d'en-tête de
-// la forme "Nom-D-En-Tete: valeur" en ASCII imprimable (Received:,
-// From:, Return-Path:...). On inspecte le début du fichier : si ça n'y
-// ressemble pas, on refuse d'écrire sur disque. Un attaquant peut
-// certes servir du texte imitant ce format, mais le fichier résultant
-// est alors un .eml texte inerte — plus aucun binaire déguisé possible.
-async function looksLikeRfc822(blob) {
-  const head = await blob.slice(0, 512).text();
-  const firstLine = head.split(/\r?\n/, 1)[0] || "";
-  // Nom d'en-tête RFC 5322 réel : lettres/chiffres/tirets/points,
-  // commençant par une lettre — exclut JSON ({"a":1}), code, HTML.
-  return /^[A-Za-z][A-Za-z0-9.-]*:[ \t]?/.test(firstLine);
+// vCard (RFC 6350) / iCalendar (RFC 5545) : lit la valeur d'une propriété
+// (FN, SUMMARY), après dépliage des lignes et retrait des échappements.
+function readTextProperty(text, name) {
+  const unfolded = text.replace(/\r?\n[ \t]/g, "");
+  const m = unfolded.match(new RegExp(`^${name}(?:;[^:\\r\\n]*)?:(.*)$`, "im"));
+  if (!m) return null;
+  return m[1]
+    .replace(/\\[nN]/g, " ")
+    .replace(/\\([,;\\])/g, "$1")
+    .trim();
 }
 
+async function contactName(blob) {
+  return readTextProperty(await blob.slice(0, 65536).text(), "FN");
+}
+
+async function appointmentTitle(blob) {
+  const text = await blob.slice(0, 262144).text();
+  const start = text.search(/^BEGIN:VEVENT/im); // pas le SUMMARY d'un VTIMEZONE/VALARM
+  return readTextProperty(start >= 0 ? text.slice(start) : text, "SUMMARY");
+}
+
+function startsWithLine(blob, re) {
+  return blob.slice(0, 512).text().then((head) => re.test(head.replace(/^﻿/, "")));
+}
+
+// Décode les "encoded-words" RFC 2047 (=?UTF-8?B?...?= / =?ISO-8859-1?Q?...?=)
+// qu'on trouve dans quasiment tous les sujets non ASCII.
+function decodeEncodedWords(text) {
+  return text
+    .replace(/(=\?[^?]+\?[BbQq]\?[^?]*\?=)\s+(?==\?)/g, "$1") // espaces entre mots encodés : ignorés
+    .replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g, (whole, charset, enc, data) => {
+      try {
+        let bytes;
+        if (enc.toUpperCase() === "B") {
+          bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+        } else {
+          const raw = data.replace(/_/g, " ").replace(/=([0-9A-Fa-f]{2})/g,
+            (m, h) => String.fromCharCode(parseInt(h, 16)));
+          bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+        }
+        return new TextDecoder(charset.split("*")[0]).decode(bytes);
+      } catch (err) {
+        return whole;
+      }
+    });
+}
+
+// Sujet lu directement dans les en-têtes du message téléchargé : vaut pour
+// un mail comme pour un .eml joint (pour lequel le serveur ne donne que
+// filename="unknown"), sans requête supplémentaire.
+async function subjectFromRfc822(blob) {
+  const head = await blob.slice(0, 65536).text();
+  const headerBlock = head.split(/\r?\n\r?\n/, 1)[0];
+  const unfolded = headerBlock.replace(/\r?\n[ \t]+/g, " ");
+  const m = unfolded.match(/^Subject:[ \t]*(.*)$/im);
+  return m ? decodeEncodedWords(m[1]) : null;
+}
+
+// --- Contrôles de la réponse ------------------------------------------------
+
+// Session expirée : le serveur peut répondre 200 avec la page de
+// connexion en HTML. Un vrai message est text/plain ou message/rfc822,
+// jamais du HTML ; et l'URL finale doit rester sur la route REST.
 function looksLikeLoginRedirect(response) {
   const contentType = response.headers.get("content-type") || "";
   if (contentType.includes("text/html")) return true;
-  if (!response.url.includes("/service/home/~/")) return true;
+  try {
+    if (!new URL(response.url).pathname.startsWith("/home/")) return true;
+  } catch (err) {
+    return true;
+  }
   return false;
 }
 
-// Télécharge le message : on récupère nous-mêmes les octets (plutôt que
-// de laisser browser.downloads.download aller chercher l'URL), pour
-// pouvoir vérifier la réponse avant de l'écrire sur disque. Les octets
-// validés sont ensuite passés via une blob: URL — aucune deuxième
-// requête réseau n'est faite.
-async function downloadEml(origin, id, filename) {
-  // [SEC V2] Garde-fou central : quel que soit le chemin d'appel
-  // (auto-download, menu, futur code), aucun id non numérique ne passe.
-  if (!isValidZimbraId(id)) {
-    notify("Zimbra EML Downloader", "ID de message invalide — téléchargement refusé.");
-    return false;
-  }
+// [SEC] Vérification du CONTENU, pas seulement des en-têtes HTTP : un
+// message RFC 822 commence par une ligne d'en-tête "Nom-D-En-Tete: valeur"
+// (Return-Path:, Received:, From:...). Sinon, refus d'écrire sur disque.
+async function looksLikeRfc822(blob) {
+  const head = await blob.slice(0, 512).text();
+  const firstLine = head.split(/\r?\n/, 1)[0] || "";
+  return /^[A-Za-z][A-Za-z0-9.-]*:[ \t]?/.test(firstLine);
+}
 
-  // [SEC A4] Second garde-fou central : aucune requête vers une origine
-  // que l'utilisateur n'a pas explicitement autorisée, même si un
-  // appelant futur oubliait sa propre vérification.
-  if (!(await isGrantedOrigin(origin))) {
-    notify(
-      "Zimbra EML Downloader",
-      "Domaine non autorisé. Ouvrez la popup de l'extension pour autoriser votre domaine Zimbra."
-    );
-    return false;
-  }
+// --- Téléchargement ----------------------------------------------------------
 
-  const downloadUrl = buildDownloadUrl(origin, id);
-  let response;
-  try {
-    response = await fetch(downloadUrl, { credentials: "include" });
-  } catch (err) {
-    notify("Zimbra EML Downloader — erreur", `Requête impossible : ${err.message}`);
-    return false;
+// Récupère les octets nous-mêmes (plutôt que de laisser
+// downloads.download aller chercher l'URL) pour vérifier la réponse avant
+// d'écrire sur disque ; les octets validés passent par une blob URL.
+// Par type d'élément : contrôle du contenu réel, nom lisible, extension.
+// [SEC] Le contrôle de contenu est le dernier verrou avant le disque :
+// rien n'est écrit si les octets ne ressemblent pas au format attendu.
+const KINDS = {
+  msg: {
+    ext: "eml",
+    check: looksLikeRfc822,
+    title: subjectFromRfc822,
+    prefix: (id, part) => (part ? `zimbra-mail-${id}-pj${part}` : `zimbra-mail-${id}`),
+    invalid: "la réponse ne ressemble pas à un email"
+  },
+  contact: {
+    ext: "vcf",
+    check: (blob) => startsWithLine(blob, /^BEGIN:VCARD\r?\n/i),
+    title: contactName,
+    prefix: (id) => `zimbra-contact-${id}`,
+    invalid: "la réponse ne ressemble pas à une vCard"
+  },
+  appt: {
+    ext: "ics",
+    check: (blob) => startsWithLine(blob, /^BEGIN:VCALENDAR\r?\n/i),
+    title: appointmentTitle,
+    prefix: (id) => `zimbra-rdv-${id}`,
+    invalid: "la réponse ne ressemble pas à un fichier iCalendar"
   }
+};
 
-  if (!response.ok) {
-    notify(
-      "Zimbra EML Downloader — erreur",
-      `Le serveur a répondu ${response.status}. Session Zimbra peut-être expirée — reconnectez-vous puis réessayez.`
-    );
-    return false;
-  }
+// Renvoie null en cas de succès, sinon un message d'erreur court.
+async function downloadItem(origin, account, kind, id, part) {
+  const spec = KINDS[kind];
+  const response = await fetch(buildDownloadUrl(origin, account, kind, id, part), {
+    credentials: "include"
+  }).catch((err) => ({ fetchError: err }));
 
-  if (looksLikeLoginRedirect(response)) {
-    notify(
-      "Zimbra EML Downloader",
-      "Session Zimbra probablement expirée : la réponse ressemble à la page de connexion, pas à un mail. Reconnectez-vous puis réessayez."
-    );
-    return false;
-  }
+  if (response.fetchError) return `requête impossible (${response.fetchError.message})`;
+  if (!response.ok) return `le serveur a répondu ${response.status}`;
+  if (looksLikeLoginRedirect(response)) return "session Zimbra probablement expirée";
 
   const blob = await response.blob();
+  if (!(await spec.check(blob))) return spec.invalid;
 
-  // [SEC V1/V3] Dernier verrou avant le disque : le contenu doit
-  // ressembler à un vrai message RFC 822.
-  if (!(await looksLikeRfc822(blob))) {
-    notify(
-      "Zimbra EML Downloader",
-      "La réponse du serveur ne ressemble pas à un email — téléchargement refusé par précaution."
-    );
-    return false;
-  }
+  const filename = filenameFromSubject(spec.prefix(id, part), await spec.title(blob), spec.ext);
 
   const blobUrl = URL.createObjectURL(blob);
   try {
     await browser.downloads.download({ url: blobUrl, filename, saveAs: false });
-    return true;
+    return null;
   } catch (err) {
-    notify("Zimbra EML Downloader — erreur", err.message);
-    return false;
+    return err.message;
   } finally {
     // Laisse le temps au téléchargement de démarrer avant de libérer la
-    // mémoire. Limite assumée : si l'event page MV3 se suspend avant les
-    // 30 s, le timer meurt et la blob URL n'est révoquée qu'à la mort de
-    // la page — fuite bornée et auto-résolue, sans impact utilisateur.
+    // mémoire. Si l'event page se suspend avant 30 s, la révocation a lieu
+    // à sa mort — fuite bornée, sans impact.
     setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
   }
 }
 
-// --- 1) Auto-download à l'ouverture de "Montrer l'original" ---------------
+const MAX_ITEMS = 200;
 
-// Dédoublonnage best-effort : ce Set vit en mémoire de l'event page MV3
-// et disparaît quand elle se suspend. Suffisant en pratique (le cycle
-// navigation → téléchargement → fermeture d'onglet tient largement dans
-// une période d'éveil) ; dans le pire cas — onglet resté ouvert après un
-// échec, background réveillé, re-navigation — on retélécharge un fichier,
-// rien de plus grave.
-const alreadyDownloaded = new Set(); // clé "tabId:id"
-
-browser.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  if (changeInfo.status !== "complete") return;
-  // [A1] Sans permission "tabs", tab.url n'est renseigné que sur les
-  // origines couvertes par une host permission accordée — undefined
-  // partout ailleurs, ce que la garde ci-dessous ignore proprement.
-  if (!tab.url || !isShowOriginalUrl(tab.url)) return;
-
-  const url = new URL(tab.url);
-
-  // [SEC] Ne rien faire sur un domaine que l'utilisateur n'a pas
-  // explicitement autorisé via la popup — même si l'URL a la bonne forme.
-  if (!(await isGrantedOrigin(url.origin))) return;
-
-  const id = url.searchParams.get("id");
-  const key = `${tabId}:${id}`;
-  if (alreadyDownloaded.has(key)) return;
-  alreadyDownloaded.add(key);
-
-  const filename = await buildFilename(url.origin, id);
-  const ok = await downloadEml(url.origin, id, filename);
-  if (ok) browser.tabs.remove(tabId);
-});
-
-browser.tabs.onRemoved.addListener((tabId) => {
-  for (const key of alreadyDownloaded) {
-    if (key.startsWith(`${tabId}:`)) alreadyDownloaded.delete(key);
-  }
-});
-
-// --- 2) Menu clic droit (utile seulement sur la page "Montrer l'original") -
-
-// Même statut que alreadyDownloaded : mémoire volatile d'event page. Le
-// cycle onShown → onClicked tient dans une seule interaction utilisateur,
-// donc aucune perte possible en pratique.
-const pendingId = new Map();
-
-// [A3] En MV3, le background est une event page qui s'endort et se
-// réveille : menus.create avec un ID déjà enregistré lèverait une
-// erreur à chaque réveil. removeAll d'abord rend l'opération idempotente.
-browser.menus.removeAll().then(() => {
-  browser.menus.create({
-    id: "zimbra-download-eml",
-    title: "Télécharger en .eml",
-    contexts: ["all"],
-    // [SEC V4] Sans cette restriction, l'entrée apparaîtrait au clic
-    // droit sur TOUS les sites autorisés. On la limite aux pages dont le
-    // chemin correspond à la route REST Zimbra — seul endroit où elle a
-    // un sens.
-    documentUrlPatterns: ["https://*/service/home/*"]
-  });
-});
-
-browser.menus.onShown.addListener((info, tab) => {
-  if (!info.targetElementId) return;
-  pendingId.delete(tab.id);
-  browser.tabs.sendMessage(tab.id, {
-    type: "zimbra-eml-resolve",
-    targetElementId: info.targetElementId
-  });
-});
-
-browser.runtime.onMessage.addListener((msg, sender) => {
-  // [SEC V2] L'id remonté par le content script transite par une page
-  // web : on le revalide ici, comme toute donnée d'origine non fiable.
-  if (msg.type === "zimbra-eml-id-found" && sender.tab && isValidZimbraId(msg.id)) {
-    pendingId.set(sender.tab.id, msg.id);
-    browser.menus.refresh();
-  }
-});
-
-browser.menus.onClicked.addListener(async (info, tab) => {
-  if (info.menuItemId !== "zimbra-download-eml") return;
-
-  const id = pendingId.get(tab.id);
-  if (!id) {
-    notify(
-      "Zimbra EML Downloader",
-      "ID introuvable ici. Sur la liste des mails, ce menu ne peut pas fonctionner (Zimbra bloque le menu natif) — utilisez \"Montrer l'original\", le téléchargement démarrera seul."
-    );
+async function handleDownloadRequest(msg, sender) {
+  let origin;
+  try {
+    const url = new URL(sender.url);
+    if (url.protocol !== "https:") return;
+    origin = url.origin;
+  } catch (err) {
     return;
   }
 
-  const origin = new URL(tab.url).origin;
-  const filename = await buildFilename(origin, id);
-  await downloadEml(origin, id, filename);
+  // [SEC] Aucune requête vers une origine non autorisée par l'utilisateur.
+  if (!(await isGrantedOrigin(origin))) return;
+
+  if (!isValidAccount(msg.account) || !Array.isArray(msg.items) ||
+      msg.items.length === 0 || msg.items.length > MAX_ITEMS) {
+    notify("Zimbra EML Downloader", "Demande de téléchargement invalide — refusée.");
+    return;
+  }
+
+  const items = [];
+  for (const it of msg.items) {
+    const part = it && it.part != null ? it.part : null;
+    const kind = it && it.kind;
+    if (!it || !Object.hasOwn(KINDS, kind) || !isValidZimbraId(it.id) ||
+        (part !== null && (kind !== "msg" || !isValidPartNumber(part)))) {
+      notify("Zimbra EML Downloader", "Élément invalide — téléchargement refusé.");
+      return;
+    }
+    items.push({ kind, id: it.id, part });
+  }
+
+  // Séquentiel : pas de rafale de requêtes vers le serveur pour une grosse
+  // conversation.
+  const failures = [];
+  for (const { kind, id, part } of items) {
+    const error = await downloadItem(origin, msg.account, kind, id, part);
+    if (error) failures.push(`${part ? `${id} (PJ ${part})` : id} : ${error}`);
+  }
+
+  if (failures.length > 0) {
+    const ok = items.length - failures.length;
+    notify(
+      "Zimbra EML Downloader — erreur",
+      (ok > 0 ? `${ok} fichier(s) téléchargé(s), ${failures.length} échec(s).\n` : "") +
+        failures.slice(0, 3).join("\n") +
+        (failures.length > 3 ? `\n… et ${failures.length - 3} autre(s)` : "") +
+        (failures.some((f) => f.includes("session")) ? "\nReconnectez-vous puis réessayez." : "")
+    );
+  }
+}
+
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (!msg || msg.type !== "zeml-download" || !sender.tab || !sender.url) return;
+  handleDownloadRequest(msg, sender).catch((err) =>
+    notify("Zimbra EML Downloader — erreur", err.message)
+  );
 });

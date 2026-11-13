@@ -1,16 +1,24 @@
 # Zimbra EML Downloader
 
-Extension Firefox (Manifest V3) qui télécharge un email en `.eml`
-depuis le Zimbra Classic Web Client, en un seul clic natif :
-**clic droit sur un mail → "Montrer l'original" → le fichier se
-télécharge, l'onglet se referme.**
+Extension Firefox (Manifest V3) qui ajoute une entrée **« Télécharger »**
+dans les menus du Zimbra Classic Web Client, au format natif de chaque
+élément :
 
-Le nom de fichier inclut l'ID du message et le sujet, sanitisé pour
-Windows/macOS/Linux : `zimbra-mail-<id>-<sujet>.eml`.
+| Où                                              | Quoi                         | Fichier |
+|-------------------------------------------------|------------------------------|---------|
+| Mail ouvert → menu **Actions**                  | le mail, ou le `.eml` joint ouvert | `.eml` |
+| Liste des mails → **clic droit**                | mail(s), conversation (un fichier par mail) | `.eml` |
+| Contacts → **clic droit**                       | contact(s)                   | `.vcf`  |
+| Calendrier → **clic droit** sur un rendez-vous  | rendez-vous                  | `.ics`  |
 
-> Ce README décrit l'état **v4.1**. L'historique des versions
-> antérieures est conservé en fin de document, à titre de changelog
-> uniquement — **les instructions qui y figurent ne s'appliquent plus**.
+Noms de fichiers (sanitisés pour Windows/macOS/Linux) :
+`zimbra-mail-<id>-<sujet>.eml`, `zimbra-mail-<id>-pj<part>-<sujet>.eml`
+(`.eml` joint), `zimbra-contact-<id>-<nom>.vcf`,
+`zimbra-rdv-<id>-<titre>.ics`.
+
+> Ce README décrit l'état **v5**. L'historique des versions antérieures
+> est conservé en fin de document, à titre de changelog uniquement —
+> **les instructions qui y figurent ne s'appliquent plus**.
 
 ---
 
@@ -26,141 +34,142 @@ Windows/macOS/Linux : `zimbra-mail-<id>-<sujet>.eml`.
    s'ouvre.
 2. Saisir votre domaine Zimbra (ex. `webmail.mondomaine.fr`) →
    **Autoriser**.
-3. Confirmer dans la boîte de dialogue **native de Firefox** — l'octroi
-   n'est effectif que par cette confirmation-là.
+3. Confirmer dans la boîte de dialogue **native de Firefox**.
+4. **Recharger** l'onglet Zimbra (les scripts sont injectés au
+   chargement de la page).
 
 L'autorisation est persistante et révocable à tout moment (bouton ✕
-dans la popup, ou `about:addons`). HTTPS uniquement : les instances
-Zimbra en HTTP simple ne sont pas prises en charge (choix délibéré, la
-session transporterait le cookie d'authentification en clair).
+dans la popup, ou `about:addons`). HTTPS uniquement.
 
 ## Usage
 
-1. Dans Zimbra, clic droit sur un mail → **Montrer l'original**
-   (fonctionnalité native Zimbra).
-2. Un onglet s'ouvre sur la source brute → le téléchargement démarre
-   automatiquement et l'onglet se referme seul.
+- Mail ouvert, ou `.eml` joint ouvert : **Actions → Télécharger en .eml**
+  (juste sous « Montrer l'original »).
+- Liste des mails : **clic droit → Télécharger en .eml**.
+- Contacts : **clic droit → Télécharger en .vcf**.
+- Calendrier : **clic droit sur un rendez-vous → Télécharger en .ics**.
 
-En secours, un menu clic droit "Télécharger en .eml" existe, mais
-**uniquement sur la page "Montrer l'original" elle-même** — voir
-"Le mur" ci-dessous pour la raison structurelle.
+L'entrée est grisée quand la sélection ne contient rien de
+téléchargeable (contact de l'annuaire global, élément d'un carnet ou
+calendrier partagé par un autre compte…).
+
+## Comment ça marche
+
+### Où l'extension prend les identifiants
+Exactement là où Zimbra les prend lui-même — rien n'est deviné depuis
+le HTML de la page :
+- « Montrer l'original » de Zimbra
+  (`ZmMailListController._showMsgSource`) utilise `msg.id` et, pour un
+  mail joint ouvert, `msg.partId`. L'extension utilise les mêmes.
+- Le zimlet **Downloader** (`com_zimbra_emaildownloader`) prend les `id`
+  des messages sélectionnés et les `msgIds` des conversations.
+  L'extension aussi.
+
+### Comment l'entrée de menu est ajoutée
+Par les points d'extension que Zimbra offre à ses zimlets, depuis le
+contexte JS de la page (`page_hook.js`, monde MAIN) :
+- menu **Actions** : à chaque ouverture
+  (`ZmBaseController._actionsButtonListener`) ;
+- menu **clic droit** de la liste des mails : sur l'événement zimlet
+  `onMailActionMenuResetOperations`, envoyé juste avant l'affichage ;
+- menu **clic droit** des Contacts et du Calendrier (qui n'envoient pas
+  d'événement équivalent) : à l'ouverture du menu (`ZmPopupMenu.popup`),
+  uniquement pour le menu clic droit du contrôleur courant — tous les
+  autres menus passent sans être touchés.
+
+L'entrée est créée avec l'API de menus de Zimbra (`ZmActionMenu.createOp`)
+et se comporte comme une entrée native. Chaque point d'accroche rappelle
+**toujours** la fonction d'origine de Zimbra, même si le code de
+l'extension échoue.
+
+### Comment le fichier est récupéré
+Par l'API REST de Zimbra — celle du zimlet Downloader, qui demande
+`/home/<compte>/?fmt=zip&list=…` — **sans demander d'archive** :
+
+| Requête                             | Réponse du serveur                     |
+|-------------------------------------|----------------------------------------|
+| `/home/<compte>/?id=<id>`           | le mail complet, brut                  |
+| `/home/<compte>/?id=<id>&part=<n>`  | le `.eml` joint seul (`message/rfc822`) |
+| `/home/<compte>/?fmt=vcf&list=<id>` | un contact (vCard) — format du zimlet  |
+| `/home/<compte>/?fmt=ics&list=<id>` | un rendez-vous (iCalendar) — format du zimlet |
+
+Vérifié sur le serveur : `?id=<id>` renvoie un fichier **identique octet
+pour octet** au `.eml` contenu dans le zip du Downloader.
 
 ## Architecture
 
-| Fichier             | Rôle                                                                 |
-|---------------------|----------------------------------------------------------------------|
-| `manifest.json`     | MV3, 4 permissions d'API, host permissions **optionnelles** uniquement |
-| `background.js`     | Event page : auto-download, menu contextuel, garde-fous de sécurité  |
-| `content_script.js` | Résolution de l'ID de message au clic droit (enregistré dynamiquement) |
-| `popup.html/js`     | Centre de configuration : octroi/révocation des domaines             |
+| Fichier             | Rôle                                                                      |
+|---------------------|---------------------------------------------------------------------------|
+| `manifest.json`     | MV3, 3 permissions d'API, host permissions **optionnelles** uniquement    |
+| `page_hook.js`      | Monde MAIN : entrée de menu Zimbra, lecture de la sélection, aucune requête réseau |
+| `content_script.js` | Monde isolé : relais page → background (`CustomEvent` → `runtime.sendMessage`) |
+| `background.js`     | Event page : validation, téléchargement, contrôles, écriture disque       |
+| `popup.html/js`     | Centre de configuration : octroi/révocation des domaines                  |
 
-Points de conception notables :
-- **Content script enregistré dynamiquement**
+- Les deux scripts de page sont **enregistrés dynamiquement**
   (`scripting.registerContentScripts`) sur les seules origines
-  accordées, resynchronisé à chaque octroi/révocation et au démarrage.
-  Il n'est pas déclaré dans le manifeste — impossible avec des host
-  permissions optionnelles.
-- **Téléchargement en deux temps** : le background fait lui-même le
-  `fetch`, inspecte la réponse, puis passe les octets validés à
-  `downloads.download` via une blob URL. Aucune écriture disque sans
-  vérification préalable du contenu.
-- **Event page MV3** : le background s'endort et se réveille. Les états
-  en mémoire (`alreadyDownloaded`, `pendingId`) sont volatils par
-  conception — le dédoublonnage est *best-effort* (pire cas : un
-  re-téléchargement), et le cycle du menu contextuel tient dans une
-  seule interaction. `menus.removeAll()` avant `menus.create` rend
-  l'initialisation idempotente au réveil.
+  accordées, resynchronisés à chaque octroi/révocation et au démarrage
+  (synchronisations sérialisées).
+- **Téléchargement en deux temps** : le background fait le `fetch`,
+  inspecte la réponse, puis passe les octets validés à
+  `downloads.download` via une blob URL.
+- Une conversation est téléchargée **séquentiellement**, un mail après
+  l'autre ; les échecs sont regroupés dans une seule notification.
 
 ## Modèle de sécurité
 
-### Modèle de permissions
-- 4 permissions d'API : `downloads`, `notifications`, `menus`,
-  `scripting`.
-- **Zéro accès host par défaut.** `optional_host_permissions:
-  https://*/*` n'accorde rien : chaque origine passe par la demande
+### Permissions
+- 3 permissions d'API : `downloads`, `notifications`, `scripting`.
+- **Zéro accès host par défaut** : chaque origine passe par la demande
   explicite de l'utilisateur et la confirmation native de Firefox.
-- Pas de permission `tabs` : sur les origines non accordées, `tab.url`
-  arrive `undefined` dans `tabs.onUpdated` et le code l'ignore. Sur les
-  origines accordées, la host permission expose déjà l'URL — `tabs`
-  n'apporterait qu'une visibilité superflue sur la navigation.
 
-### Défense en profondeur du téléchargement
-Chaîne de verrous, dans l'ordre d'exécution :
-1. **Pré-filtre d'URL** (`isShowOriginalUrl`) : HTTPS + chemin
-   `/service/home/~/` + `id` strictement numérique. Déclencheur, pas
-   défense — n'importe quel site peut imiter cette forme.
-2. **Origine accordée** (`isGrantedOrigin`) : vérifiée par l'appelant
-   *et* re-vérifiée dans `downloadEml()` — tout code futur hérite du
-   verrou. Une URL parfaitement imitée sur un domaine non autorisé ne
-   déclenche rien.
-3. **Validation de l'`id`** (`/^\d{1,12}$/`) aux trois points d'entrée :
-   URL de l'onglet, message du content script, garde-fou central de
-   `downloadEml()`. Ferme l'injection de paramètres (`id=1%26fmt=zip`)
-   et la traversée de chemin dans le nom de fichier.
-4. **Détection de session expirée** : Content-Type `text/html` ou URL
-   finale hors du chemin REST → refus (sinon on écrirait la page de
-   login dans un `.eml`).
-5. **Vérification du contenu réel** (`looksLikeRfc822`) : les en-têtes
-   HTTP sont déclaratifs, seuls les octets font foi. Le fichier doit
-   commencer par un en-tête RFC 5322 (`Nom-D-En-Tete: valeur`), sinon
-   refus d'écrire sur disque. Un attaquant peut servir du texte imitant
-   ce format, mais le résultat est un `.eml` texte inerte — aucun
-   binaire déguisé possible.
+### Frontière de confiance
+`page_hook.js` tourne dans le contexte de la page : tout ce qu'il émet
+est traité comme **non fiable**. Une page Zimbra compromise (XSS) pourrait
+au pire demander le téléchargement de mails de la boîte de l'utilisateur
+connecté vers son propre dossier de téléchargements — rien de plus.
+Verrous, dans l'ordre :
+1. **Forme du message** vérifiée par le content script (types, tailles,
+   200 éléments au plus).
+2. **Origine** : l'onglet émetteur doit être en HTTPS sur une origine
+   accordée (`permissions.contains`).
+3. **Champs revalidés** en background : type (`msg`, `contact`,
+   `appt`, `part` réservé aux mails), `id` `/^\d{1,12}$/`, `part`
+   `/^\d{1,3}(\.\d{1,3}){0,5}$/`, compte sans `/`, `\`, `?`, `#`,
+   espace ni second `@` (et encodé dans l'URL). Ferme l'injection de
+   paramètres et la traversée de chemin.
+4. **Session expirée** : `Content-Type` HTML ou URL finale hors de
+   `/home/` → refus.
+5. **Contenu réel** : un mail doit commencer par un en-tête RFC 5322,
+   une vCard par `BEGIN:VCARD`, un iCalendar par `BEGIN:VCALENDAR` —
+   sinon rien n'est écrit sur disque.
 
 ### Entrées non fiables, sanitisées
-- **Sujet du mail** (donnée externe) → nom de fichier : caractères
-  interdits Windows, noms de périphériques réservés (CON, NUL…),
-  point/espace final, troncature par code point (pas de paire de
-  substitution coupée), retrait des caractères bidirectionnels
-  (RLO/LRO — camouflage classique d'extension) et largeur zéro.
-- **Domaine saisi dans la popup** : validé par un motif de nom d'hôte
-  strict avant insertion dans le pattern d'origine — rejette userinfo,
-  ports, chemins, wildcards, caractères de contrôle.
-- **Réponse JSON du serveur** : parcours récursif borné (profondeur 6).
-
-### Popup et messages
-- Popup : `textContent` uniquement, aucun `innerHTML`/`eval` — zéro XSS.
-- `runtime.onMessage` n'est joignable que depuis les propres scripts de
-  l'extension (pages web exclues par conception de l'API) ; l'`id`
-  remonté par le content script est néanmoins revalidé côté background,
-  comme toute donnée ayant transité par une page.
-- CSP par défaut de Manifest V3, aucune ressource distante.
+- **Sujet du mail** (lu dans les en-têtes du fichier téléchargé, décodé
+  RFC 2047), **nom du contact** (`FN`) ou **titre du rendez-vous**
+  (`SUMMARY`) → nom de fichier : caractères interdits Windows, noms de
+  périphériques réservés, point/espace final, troncature par code point,
+  retrait des caractères bidirectionnels et largeur zéro.
+- **Domaine saisi dans la popup** : motif de nom d'hôte strict.
 
 ### Limites assumées
+- Dépend de classes internes du client Classic (`ZmBaseController`,
+  `ZmAppCtxt`, `ZmActionMenu`) : une mise à jour majeure de Zimbra
+  pourrait les changer. Dans ce cas l'entrée n'apparaît simplement pas ;
+  Zimbra n'est pas affecté.
+- Ids non numériques (dossiers partagés d'un autre compte,
+  `compte:id`, contacts de l'annuaire global) : refusés.
+- Rendez-vous récurrent : Zimbra affiche un menu intermédiaire
+  « cette occurrence / la série » ; l'entrée n'est ajoutée qu'au menu
+  clic droit principal du calendrier.
 - La blob URL est révoquée après 30 s ; si l'event page se suspend
-  avant, la révocation n'a lieu qu'à la mort de la page. Fuite bornée,
-  auto-résolue, sans impact.
-- Le dédoublonnage de l'auto-download est best-effort (état volatil
-  d'event page) — pire cas : un re-téléchargement du même fichier.
-
-## Le mur : pourquoi pas d'entrée dans le menu contextuel *de Zimbra*
-
-Sur la liste des mails, Zimbra intercepte l'événement `contextmenu` et
-appelle `preventDefault()` pour afficher son propre menu
-(`class="ActionMenu"`). Le menu natif de Firefox n'apparaît donc jamais
-à cet endroit — et toute entrée ajoutée via `browser.menus` avec lui.
-**Ce n'est pas un problème de sélecteur, c'est structurel.**
-
-Obtenir une vraie entrée "Télécharger en .eml" *dans* le menu de Zimbra
-exigerait de :
-1. Observer l'apparition du menu via `MutationObserver`.
-2. Y injecter une entrée jumelle de "Montrer l'original".
-3. Résoudre l'ID du message sélectionné en lisant l'état interne de
-   l'application (`appCtxt`, sélection de `ZmActionMenu`) — donc
-   injecter un `<script>` dans le contexte JS de la page, hors du monde
-   isolé du content script, sans API stable garantie par Zimbra.
-
-C'est faisable (c'est ce que fait un zimlet officiel, mais "de
-l'intérieur"), fragile aux mises à jour serveur, et rendu inutile par
-l'auto-download : un seul clic natif Zimbra suffit déjà.
+  avant, à sa mort. Fuite bornée, sans impact.
 
 ## Publication AMO — checklist
 
-1. **ID gecko définitif** : remplacer
-   `zimbra-eml-downloader@example.org` dans `manifest.json` par un
-   identifiant qui vous appartient (`nom@votre-domaine` ou un UUID).
-   ⚠️ Il est définitif et lie toutes les futures versions — c'est la
-   seule édition de fichier requise avant soumission.
+1. **ID gecko** : déjà fixé à un UUID dans `manifest.json`
+   (`{f8d7fa8b-…}`). ⚠️ Il est définitif et lie toutes les futures
+   versions — ne pas le changer une fois publié.
 2. *(Optionnel mais recommandé)* Ajouter une clé `icons` (48/96 px) et
    `action.default_icon` — sans elles, Firefox affiche la pièce de
    puzzle générique dans la barre d'outils et sur la fiche AMO.
@@ -178,6 +187,20 @@ l'auto-download : un seul clic natif Zimbra suffit déjà.
 
 ## Changelog (historique — instructions obsolètes, ne pas suivre)
 
+- **v5.1** — Contacts (`.vcf`) et rendez-vous (`.ics`) au clic droit,
+  par les formats du zimlet Downloader (`?fmt=vcf|ics&list=<id>`) ;
+  contrôle du contenu par format ; libellé de l'entrée selon le type
+  sélectionné.
+- **v5.0** — Entrée « Télécharger en .eml » dans les menus de Zimbra
+  (Actions et clic droit), via les points d'extension zimlet et les
+  objets de sélection de Zimbra (`page_hook.js`, monde MAIN).
+  Téléchargement par l'API REST du zimlet Downloader
+  (`/home/<compte>/?id=…[&part=…]`), `.eml` joint ouvert pris en charge,
+  conversations (un fichier par mail). Supprimés : téléchargement
+  automatique sur « Montrer l'original » (qui interceptait aussi
+  l'ouverture des pièces jointes) et menu contextuel du navigateur ;
+  permission `menus` retirée ; sujet lu dans les en-têtes du fichier
+  (plus de requête `fmt=json`).
 - **v4.1** — Mise en cohérence documentation/code après les refontes v4 :
   README réécrit comme document de référence unique, commentaires
   périmés corrigés (`popup` = centre de configuration, plus "popup

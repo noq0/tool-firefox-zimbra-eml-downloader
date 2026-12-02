@@ -24,7 +24,7 @@ conversion.
 | `page_hook.js`      | Page, monde `MAIN` (JS de Zimbra) | S'accroche aux objets Zimbra (`Zm*`, `Ajx*`) pour ajouter l'entrée de menu et lire la sélection. Aucune requête propre. |
 | `content_script.js` | Content script, monde `ISOLATED`  | Relais : écoute le `CustomEvent`, vérifie la forme, transmet au background. |
 | `popup.html/js`     | Popup de l'action                 | Autoriser (`permissions.request`) / lister / révoquer des domaines ; mode d'emploi. |
-| `zimbra-eml-downloader-<v>.zip` | —                     | Paquet **publié sur AMO** de la version courante, figé (voir Publication). Il embarque le README de sa date : celui de 5.1.0 contient l'ancien README, code identique au dépôt. Anciens paquets conservés hors dépôt. |
+| `zimbra-eml-downloader-<v>.zip` | —                     | Paquet **publié sur AMO** de la version courante, figé (voir Publication). Il embarque le README de sa date. Anciens paquets conservés hors dépôt. |
 
 ## Flux d'un téléchargement
 
@@ -141,7 +141,7 @@ rechargement : entrée absente).
 ## Publication (AMO)
 
 Règle : **un zip publié sur AMO est figé.** Ne jamais reconstruire le zip
-d'une version déjà publiée (5.1.0 l'est), même pour un changement de
+d'une version déjà publiée, même pour un changement de
 documentation : tout nouveau paquet = nouvelle version. Une modification de
 la seule documentation n'impose pas de nouveau paquet ; elle part dans le
 prochain.
@@ -157,6 +157,8 @@ prochain.
 
 ## Historique
 
+- **5.1.1** : aucun changement de comportement ; documentation réécrite
+  (README, AGENTS.md) et commentaires du code mis à jour.
 - **5.1** : `.vcf` et `.ics`, contrôle de contenu par format, libellé selon
   le type.
 - **5.0** : entrée intégrée aux menus Zimbra (`page_hook.js`). Retirés : le

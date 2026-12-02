@@ -8,20 +8,20 @@
 //     volet de lecture) : accroché à ZmBaseController._actionsButtonListener,
 //     appelé par Zimbra à chaque ouverture du menu Actions.
 //   - Menu clic droit de la liste des mails : accroché à l'événement
-//     "onMailActionMenuResetOperations", que Zimbra envoie aux zimlets
+//     "onMailActionMenuResetOperations", que Zimbra émet (notifyZimlets)
 //     juste avant d'afficher ce menu.
 //   - Menu clic droit des Contacts (.vcf) et du Calendrier (.ics) :
 //     accroché à l'ouverture du menu (ZmPopupMenu.popup), filtré sur le
 //     menu clic droit du contrôleur courant.
 //
 // Les identifiants viennent de la même source que "Montrer l'original"
-// (ZmMailListController._showMsgSource : msg.id + msg.partId) et que le
-// zimlet Downloader (sélection : id des messages, msgIds des
-// conversations). Le téléchargement lui-même est fait par le background
+// (ZmMailListController._showMsgSource : msg.id + msg.partId) ; pour une
+// conversation, les msgIds de ses messages. Le téléchargement lui-même est fait par le background
 // de l'extension, via l'API REST /home/<compte>/?id=…[&part=…].
 //
-// Ce script ne fait AUCUNE requête réseau : il transmet {compte, liste
-// d'ids} au content script (monde isolé) par un CustomEvent, qui relaie
+// Ce script ne fait aucune requête propre (seul conv.load de Zimbra peut
+// charger une conversation) : il transmet {compte, liste d'ids} au content
+// script (monde isolé) par un CustomEvent, qui relaie
 // au background. Tout est revalidé là-bas.
 //
 // Robustesse : chaque point d'accroche appelle TOUJOURS la fonction
@@ -69,8 +69,8 @@
     return { kind: "msg", id, part: msg.partId ? String(msg.partId) : null };
   }
 
-  // Contacts et rendez-vous : comme le zimlet Downloader (ZmContact → vcf,
-  // ZmAppt → ics, id de l'élément). Les contacts de l'annuaire global
+  // Contacts et rendez-vous : ZmContact → vcf, ZmAppt → ics, par l'id de
+  // l'élément. Les contacts de l'annuaire global
   // (GAL) ou d'un carnet partagé n'ont pas d'id numérique local : exclus.
   function itemKind(item) {
     if (!item) return null;
@@ -245,7 +245,7 @@
     };
 
     // 3) Menu clic droit des Contacts et du Calendrier : ces applications
-    // n'envoient pas d'événement zimlet avant l'affichage, on s'accroche
+    // n'émettent pas d'événement avant l'affichage, on s'accroche
     // donc à l'ouverture du menu — uniquement pour LE menu clic droit du
     // contrôleur courant (ctrl._actionMenu) ; tous les autres menus de
     // Zimbra passent sans être touchés.

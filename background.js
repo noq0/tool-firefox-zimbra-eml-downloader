@@ -1,22 +1,17 @@
 // Zimbra EML Downloader — v5 (Manifest V3, modèle opt-in)
 //
-// Une entrée "Télécharger en .eml" est ajoutée aux menus de Zimbra (menu
-// Actions de la barre d'outils, menu clic droit de la liste) par
-// page_hook.js, qui tourne dans le contexte JS de Zimbra. Au clic, il
-// transmet le compte et les ids des messages au content script, qui
+// Une entrée "Télécharger en .eml / .vcf / .ics" est ajoutée aux menus de
+// Zimbra (menu Actions, clic droit de la liste des mails, des Contacts et du
+// Calendrier) par page_hook.js, qui tourne dans le contexte JS de Zimbra. Au
+// clic, il transmet le compte et les ids des éléments au content script, qui
 // relaie ici.
 //
-// Ce background fait le téléchargement par l'API REST de Zimbra, la même
-// que le zimlet Downloader (/home/<compte>/?fmt=zip&list=…), mais sans
-// demander d'archive : le serveur renvoie alors le message brut.
+// Ce background fait le téléchargement par l'API REST native de Zimbra :
 //
-//   /home/<compte>/?id=<id>             → le mail complet
+//   /home/<compte>/?id=<id>             → le mail complet, brut
 //   /home/<compte>/?id=<id>&part=<n>    → un .eml joint (partie message/rfc822)
-//   /home/<compte>/?fmt=vcf&list=<id>   → un contact (.vcf), comme le zimlet
-//   /home/<compte>/?fmt=ics&list=<id>   → un rendez-vous (.ics), comme le zimlet
-//
-// Vérifié sur le serveur : ?id=… renvoie un fichier identique, octet pour
-// octet, au .eml contenu dans le zip du Downloader.
+//   /home/<compte>/?fmt=vcf&list=<id>   → un contact (.vcf)
+//   /home/<compte>/?fmt=ics&list=<id>   → un rendez-vous (.ics)
 //
 // L'icône de la barre d'outils ouvre la popup de CONFIGURATION
 // (popup.html + popup.js), où l'utilisateur autorise et révoque ses
@@ -113,9 +108,8 @@ function isValidAccount(account) {
     /^[^\s/\\?#@]+@[^\s/\\?#@]+$/.test(account);
 }
 
-// Mail : message brut (?id=…). Contact et rendez-vous : exactement les
-// formats du zimlet Downloader (?fmt=vcf|ics&list=…), un élément par
-// requête.
+// Mail : message brut (?id=…). Contact et rendez-vous : formats vcf/ics
+// de l'API REST (?fmt=vcf|ics&list=…), un élément par requête.
 function buildDownloadUrl(origin, account, kind, id, part) {
   const base = `${origin}/home/${encodeURIComponent(account)}/`;
   const eid = encodeURIComponent(id);

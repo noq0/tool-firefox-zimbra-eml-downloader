@@ -14,7 +14,7 @@ Le `.eml` est le message **brut** complet, tel que le serveur le stocke
 (mêmes identifiants que « Montrer l'original »), récupéré par l'API REST
 native de Zimbra (`/home/<compte>/`).
 
-Version actuelle : **5.1.0** · Firefox ≥ 128 · Aucune donnée collectée.
+Version actuelle : **5.1.1** · Firefox ≥ 128 · Aucune donnée collectée.
 
 ---
 

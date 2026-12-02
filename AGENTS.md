@@ -11,9 +11,9 @@ menus de **Zimbra Classic Web Client** et récupère l'élément brut par l'API
 REST de Zimbra (`/home/<compte>/?id=…`), avec la session de l'utilisateur,
 uniquement sur les domaines qu'il a autorisés.
 
-Pourquoi cette API : c'est celle du zimlet Downloader (`?fmt=zip&list=…`),
-mais sans demander d'archive — le serveur renvoie alors le message brut,
-identique au `.eml` du zip (vérifié sur serveur).
+Pourquoi cette API : `/home/<compte>/?id=<id>` est la route REST native du
+serveur de boîtes aux lettres ; elle renvoie le message brut, sans archive ni
+conversion.
 
 ## Fichiers
 
@@ -65,7 +65,9 @@ URLs REST (`buildDownloadUrl`) :
    Entrée insérée sous `ZmOperation.SHOW_ORIG` si présente, sinon en fin.
 2. **Clic droit de la liste des mails** : remplace
    `ZmAppCtxt.prototype.notifyZimlets`, filtre l'événement
-   `onMailActionMenuResetOperations` (`args = [ctrl, menu]`).
+   `onMailActionMenuResetOperations` (`args = [ctrl, menu]`), émis par
+   `ZmMailListController` juste avant d'afficher le menu. Notre code doit
+   rester **avant** l'appel à l'original : celui-ci peut sortir tôt.
 3. **Clic droit Contacts / Calendrier** : remplace
    `ZmPopupMenu.prototype.popup`, uniquement si le contrôleur courant est
    `isZmContactListController` / `isZmCalViewController` et que le menu est
@@ -76,7 +78,7 @@ ce que les classes `REQUIRED` existent, sinon abandon silencieux (page non
 Zimbra ou client non Classic) ; garde `window.__zemlHookInstalled`.
 
 Sources des ids : comme « Montrer l'original » (`msg.id`, `msg.partId` pour un
-`.eml` joint ouvert) et le zimlet Downloader (`conv.msgIds`). Un id négatif
+`.eml` joint ouvert) ; une conversation donne ses `conv.msgIds`. Un id négatif
 (`-123`) = conversation à un seul message → `123`. Pour un mail/une
 conversation, l'entrée est toujours active ; pour contact/rendez-vous, grisée
 si l'id n'est pas numérique (GAL, partage).
@@ -169,6 +171,5 @@ prochain.
 - Langue du projet (code, commentaires, UI, docs) : **français**.
 - Commentaires `[SEC]` = contrôles de sécurité : ne pas les retirer sans
   raison écrite.
-- Pistes ouvertes (hors dépôt, `../../tasks.md`) : Android, fonctionnement
-  sans zimlet Downloader, i18n, intégration de l'autorisation du domaine dans
+- Pistes ouvertes (hors dépôt, `../../tasks.md`) : Android, i18n, intégration de l'autorisation du domaine dans
   la page Zimbra.

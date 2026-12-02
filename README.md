@@ -10,11 +10,9 @@ menus de **Zimbra Classic Web Client** :
 | Contact (carnet local)                 | `.vcf`          | Contacts : clic droit                        |
 | Rendez-vous                            | `.ics`          | Calendrier : clic droit                      |
 
-Le `.eml` est le message **brut** : identique octet pour octet au `.eml`
-contenu dans le zip du zimlet *Downloader* de Zimbra (vérifié), et issu des
-mêmes identifiants que « Montrer l'original ». L'extension utilise l'API REST
-native `/home/<compte>/` ; son fonctionnement sur un serveur **sans** zimlet
-Downloader n'a pas encore été vérifié.
+Le `.eml` est le message **brut** complet, tel que le serveur le stocke
+(mêmes identifiants que « Montrer l'original »), récupéré par l'API REST
+native de Zimbra (`/home/<compte>/`).
 
 Version actuelle : **5.1.0** · Firefox ≥ 128 · Aucune donnée collectée.
 
